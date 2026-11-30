@@ -1,0 +1,7 @@
+# Compiled executables
+process_creation
+output_program
+simple_program
+
+# Object files
+*.o

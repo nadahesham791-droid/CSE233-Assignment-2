@@ -1,0 +1,139 @@
+CSE233 Operating Systems - Assignment 2
+Basic Forks, Process Management, Linker, Loader, and C Build Workflow
+======================================================================
+
+PART 1: THEORY - JOB OF THE LINKER AND JOB OF THE LOADER
+---------------------------------------------------------
+
+1. What is the Job of the Linker?
+---------------------------------
+In the C compilation pipeline (Source Code -> Translator/Compiler -> Object Code -> Linker -> Executable File), the linker takes one or more object files (.o) produced by the compiler/assembler along with required libraries and combines them into a single executable file (or shared library).
+
+Its main responsibilities are:
+a) Symbol Resolution:
+   When source code is compiled separately into object files, one file may call a function or reference a global variable defined in another file or in a standard library (for example, file2.c calls hello() which is defined in file1.c, or calls printf() from the C standard library libc). The linker matches every undefined external symbol reference in an object file to its exact definition in another object file or library. If a symbol cannot be found (or is defined multiple times globally), the linker reports a linker error.
+
+b) Combining Sections and Relocation:
+   Each object file contains separate sections such as .text (machine code instructions), .data (initialized global/static variables), and .bss (uninitialized global/static variables), initially using relative/temporary addresses starting from zero. The linker merges matching sections from all input object files into unified sections in the final executable, assigns final virtual memory addresses to functions and variables, and patches (relocates) all internal jumps, calls, and memory references to point to those final addresses.
+
+c) Static vs. Dynamic Linking:
+   - Static linking copies library object code directly into the executable file.
+   - Dynamic linking (the default on Linux with GCC for libc) records metadata in the executable specifying which shared libraries (such as libc.so.6) are required, leaving the actual library mapping to runtime.
+
+
+2. What is the Job of the Loader?
+---------------------------------
+In the execution pipeline (Executable File -> Loader -> Memory), the loader is the component of the operating system responsible for reading an executable file from disk and preparing it to run in main memory (RAM).
+
+Its main responsibilities are:
+a) Reading and Validating the Executable Header:
+   When a program is invoked (e.g., via execve() on Linux), the OS kernel loader reads the executable header (such as the ELF header) to verify the file format, target architecture, memory layout, and the entry point address.
+
+b) Virtual Memory Allocation and Segment Mapping:
+   The loader sets up the process's virtual address space: mapping the executable's code (.text) and initialized data (.data) segments from disk into memory, zero-initializing the .bss segment, and creating the process stack and heap with appropriate permissions (read/execute for code, read/write for data).
+
+c) Dynamic Linking at Load Time:
+   For dynamically linked executables, the kernel transfers control to the dynamic linker/loader (on 64-bit Linux, /lib64/ld-linux-x86-64.so.2). It locates and maps all required shared libraries (such as libc.so.6, visible via the `ldd` tool) into the process's virtual memory and resolves runtime symbol addresses (e.g., for printf()).
+
+d) Initializing Execution Context and Transferring Control:
+   The loader pushes command-line arguments (argc, argv) and environment variables onto the stack, initializes CPU registers (including the instruction pointer and stack pointer), and jumps to the program's startup entry point (_start), which sets up the C runtime environment and calls main().
+
+
+======================================================================
+PART 2: LAB 5 CODE EXAMPLES AND EXPLANATIONS
+----------------------------------------------------------------------
+
+Example 1: process_creation.c (Exercise 1 - Using fork() in C)
+--------------------------------------------------------------
+Code Purpose:
+Demonstrates POSIX process creation in C using the fork() system call.
+
+How it works:
+- `#include <stdio.h>`: Provides printf() for standard output.
+- `#include <sys/types.h>` and `#include <unistd.h>`: Provide the `pid_t` data type and the POSIX `fork()` and `getpid()` system call declarations.
+- `pid_t pid = fork();`:
+  Creates a new child process by duplicating the calling (parent) process. Both processes continue execution from the instruction immediately following `fork()`, each in its own independent memory space, with different return values stored in `pid`:
+  * In the child process, `fork()` returns `0`.
+  * In the parent process, `fork()` returns the positive Process ID (PID) of the newly created child.
+  * If process creation fails (e.g., due to resource limits), `fork()` returns `-1` and no child process is created.
+- `if (pid == 0)`: Runs only inside the child process, printing its own PID obtained via `getpid()`.
+- `else if (pid > 0)`: Runs only inside the parent process, printing its own PID obtained via `getpid()`.
+- `else`: Runs only if `fork()` failed, printing "Fork failed!" and returning exit status 1.
+- Note on execution order: Because the OS CPU scheduler decides whether the parent or child runs first after `fork()`, the order in which the parent and child print lines appear is non-deterministic.
+
+
+Example 2: file1.c and file2.c (Exercise 5 - Role of the Linker)
+----------------------------------------------------------------
+Code Purpose:
+Demonstrates modular C programming across multiple source files and how the linker connects them into a single executable (`output_program`).
+
+How file1.c works:
+- `#include <stdio.h>`: Required for printf().
+- `void hello(void)`: Defines the function `hello`, which has external linkage by default, meaning other translation units (object files) can reference and call it. When called, it prints "Hello from file1!\n".
+
+How file2.c works:
+- `void hello(void);`: A function prototype (forward declaration). It tells the compiler the signature of `hello` (takes no parameters, returns void) so `file2.c` can compile to `file2.o` without needing `hello`'s body during compilation.
+- `int main(void)`: Calls `hello()` and returns 0 to indicate successful termination.
+
+How compilation and linking interact:
+- `gcc -Wall -Wextra -c file1.c -o file1.o` compiles `file1.c` into object code `file1.o` (which exports the symbol `hello`).
+- `gcc -Wall -Wextra -c file2.c -o file2.o` compiles `file2.c` into object code `file2.o` (which contains an unresolved reference to `hello`).
+- `gcc -Wall -Wextra file1.o file2.o -o output_program` invokes the linker to resolve `hello` in `file2.o` using its definition in `file1.o` and link standard library functions, producing `output_program`.
+- Impact of modifying one file: If you edit only `file1.c` (for instance, changing the printed text) and re-run `make`, only `file1.c` needs to be recompiled into `file1.o`; `file2.o` does not need recompilation, and the linker simply re-links `file1.o` and `file2.o` into an updated `output_program`.
+
+
+Example 3: simple_program.c (Exercise 6 - Role of the Loader)
+-------------------------------------------------------------
+Code Purpose:
+A minimal C program compiled into an executable (`simple_program`) to inspect dynamic library dependencies using the `ldd` utility.
+
+How it works:
+- `#include <stdio.h>`: Declares `printf()`.
+- `int main(void)`: Prints "This is a simple program.\n" and returns 0.
+- Inspecting with `ldd simple_program`:
+  Running `ldd simple_program` on Linux lists the shared libraries dynamically loaded at runtime:
+  1. `linux-vdso.so.1`: Virtual Dynamic Shared Object injected by the Linux kernel into every process to accelerate certain system calls without full kernel context switches.
+  2. `libc.so.6`: The GNU C Standard Library providing `printf()` and core C runtime functions.
+  3. `/lib64/ld-linux-x86-64.so.2` (on x86_64 Linux): The dynamic linker/loader itself that resolves and loads shared libraries into memory before `main()` runs.
+
+
+Lab 5 Shell Process Management Exercises (Exercises 2, 3, and 4)
+----------------------------------------------------------------
+In addition to the C files, Lab 5 covers controlling Linux processes from the shell:
+- Exercise 2 (Background processes):
+  `sleep 300 &` starts the `sleep` command for 300 seconds in the background (`&` returns control to the shell immediately and prints the job number and PID). `jobs` (or `jobs -l`) lists active background jobs in the current shell session.
+- Exercise 3 (Finding and stopping processes):
+  `ps aux | grep sleep` lists running processes and filters for `sleep` to retrieve its PID. `kill <PID>` sends the default `SIGTERM` signal to terminate the process cleanly, and running `ps aux | grep sleep` again verifies it is no longer running.
+- Exercise 4 (Pausing and resuming processes):
+  `kill -STOP <PID>` sends `SIGSTOP` to suspend (pause) the process without terminating it. `kill -CONT <PID>` sends `SIGCONT` to resume execution of the paused process.
+
+
+======================================================================
+PART 3: EXPLANATION OF THE MAKEFILE
+----------------------------------------------------------------------
+
+The `Makefile` automates building, running, and cleaning all C programs in this project using GNU Make:
+
+1. Variables:
+   - `CC = gcc`: Specifies the C compiler to use (GNU Compiler Collection).
+   - `CFLAGS = -Wall -Wextra`: Passes compiler warning flags to catch common bugs and encourage clean C style.
+   - `TARGETS = process_creation output_program simple_program`: Lists all final executable programs.
+   - `OBJS = file1.o file2.o`: Lists intermediate object files for the multi-file linker example.
+
+2. `.PHONY: all run clean`:
+   Declares `all`, `run`, and `clean` as phony targets (actions rather than actual filenames) so `make` always executes them even if files with those names exist.
+
+3. `all: $(TARGETS)`:
+   The default target (executed when running `make` without arguments). It ensures all three executables (`process_creation`, `output_program`, and `simple_program`) are up to date.
+
+4. Individual Compilation & Linking Rules:
+   - `process_creation: process_creation.c`: Compiles `process_creation.c` into the `process_creation` executable whenever `process_creation.c` changes.
+   - `file1.o: file1.c` and `file2.o: file2.c`: Use the `-c` flag to compile each source file into object code (`.o`) separately without linking yet.
+   - `output_program: $(OBJS)`: Links `file1.o` and `file2.o` together into the `output_program` executable. Using separate `.o` rules ensures that modifying only one `.c` file recompiles only that object file before re-linking.
+   - `simple_program: simple_program.c`: Compiles `simple_program.c` into `simple_program`.
+
+5. `run: all`:
+   Builds all targets if needed and sequentially runs `./process_creation`, `./output_program`, and `./simple_program`.
+
+6. `clean:`:
+   Runs `rm -f $(TARGETS) $(OBJS)` to delete all generated executables and `.o` object files, leaving only the clean source and documentation files.
